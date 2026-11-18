@@ -43,6 +43,7 @@ class ModelConfig(BaseModelConfig):
 
 
 class TrainSamplingConfig(BaseConfig):
+    score_centering_samples: Literal[32] | None = None
     score_centering_top_k: int | None = Field(None, ge=1)
     """Record processed sampler top-k probabilities; does not truncate the sampler."""
 
@@ -101,6 +102,8 @@ class TrainSamplingConfig(BaseConfig):
         if self.max_completion_tokens is not None:
             args["max_completion_tokens"] = self.max_completion_tokens
 
+        if self.score_centering_samples is not None:
+            args["score_centering_samples"] = self.score_centering_samples
         if self.score_centering_top_k is not None:
             args["score_centering_top_k"] = self.score_centering_top_k
 
@@ -605,6 +608,9 @@ class OrchestratorConfig(BaseConfig):
 
     max_steps: int | None = None
     """Maximum training steps. If None, runs indefinitely."""
+
+    dispatch_lead_steps: int = Field(1, ge=0)
+    """Maximum batch-dispatch lead over the policy version applied by inference."""
 
     max_off_policy_steps: int = Field(8, ge=0)
     """Maximum staleness of a trained rollout: the version a batch trains on (v{step-1}) minus the oldest version that generated the rollout (a rollout can span several weight updates), queue time included. Episodes past the bound are dropped, in-flight and queued; a group shares one dispatch version, so its episodes age out together. Higher values yield better throughput at the cost of off-policy noise."""
