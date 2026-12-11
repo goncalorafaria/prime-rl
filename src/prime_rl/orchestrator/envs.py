@@ -20,6 +20,7 @@ keeps the env's task-specific fields as extras (``WireTaskData`` allows them).
 from __future__ import annotations
 
 import asyncio
+from uuid import uuid4
 import random
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -122,6 +123,17 @@ class Env:
         sampling = {**self.sampling_args}
         if cache_salt is not None:
             sampling["extra_body"] = {**sampling.get("extra_body", {}), "cache_salt": cache_salt}
+        extra_body = sampling.get("extra_body") or {}
+        group_args = extra_body.get("vllm_xargs") or {}
+        if "group_size" in group_args or getattr(self.config.env, "inference_backend", None) == "gvllm":
+            sampling["extra_body"] = {
+                **extra_body,
+                "vllm_xargs": {
+                    "group_size": getattr(self.config.env, "max_agents", 1),
+                    **group_args,
+                    "group_id": uuid4().hex,
+                },
+            }
         return vf.SamplingConfig(**sampling)
 
     async def run(

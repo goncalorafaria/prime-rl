@@ -192,6 +192,10 @@ class ClientConfig(BaseConfig):
     admin_base_url: list[str] | None = None
     """Separate base URLs for admin operations (weight updates, health checks). When set, admin clients bypass routers and hit each server directly — used in multi-replica or disaggregated P/D deployments where the router must not handle admin traffic."""
 
+    episode_dp_size: int | None = Field(default=None, ge=1)
+    """Pin each episode to one direct inference server and local DP rank.
+    Set to the number of local DP engines on each server in admin_base_url."""
+
     dynamo: DynamoConfig | None = None
     """Dynamo RL worker-discovery configuration."""
 

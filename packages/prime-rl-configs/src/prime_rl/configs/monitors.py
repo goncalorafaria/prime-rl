@@ -28,6 +28,9 @@ class FileMonitorConfig(BaseConfig):
     """Path of the metrics JSONL file, relative to the file monitor's directory under the
     component's ``output_dir`` (``monitors/file/``; absolute paths win)."""
 
+    text_only_rollouts: bool = False
+    """Archive conversational nodes without token overlays or redundant terminal transcripts."""
+
     chunk_bytes: int = 5 * 1024**3
     """Size at which a trace stream (the episodes, each producer's annotations) rolls to
     a new numbered chunk file. A line never spans chunks."""

@@ -1,6 +1,7 @@
 import logging
 import os
 import time
+from functools import partial
 from pathlib import Path
 from typing import cast
 
@@ -825,9 +826,16 @@ def reshard_module(model: nn.Module):
             module.reshard()
 
 
-def apply_ac(model: nn.Module, ac_config: ActivationCheckpointConfig):
+def apply_ac(model: nn.Module, ac_config: ActivationCheckpointConfig, *, context_parallel: bool = False):
     language_model = get_language_model(model)
     wrap_block = get_activation_checkpoint_wrapper(ac_config)
+    text_config = getattr(model.config, "text_config", model.config)
+    if ac_config.mode == "full" and context_parallel and text_config.model_type == "qwen3_5_text":
+        from torch.distributed.algorithms._checkpoint.checkpoint_wrapper import CheckpointImpl, checkpoint_wrapper
+
+        # FLA memoizes CP metadata; SAC's operation-order cache cannot replay it safely.
+        wrap_block = partial(checkpoint_wrapper, checkpoint_impl=CheckpointImpl.NO_REENTRANT)
+        get_logger().info("Using non-selective full activation checkpointing for dense Qwen3.5 CP")
     checkpointed_layers = 0
 
     for layer_id, (layer_name, transformer_block) in enumerate(language_model.layers.named_children()):
@@ -1020,7 +1028,7 @@ def setup_model(
 
     # the right order is AC -> Compile -> FSDP
     if config.ac is not None:
-        apply_ac(model, config.ac)
+        apply_ac(model, config.ac, context_parallel=config.cp > 1)
     if config.compile is not None:
         apply_compile(model, config.compile)
 

@@ -261,6 +261,16 @@ class TrainSink:
             )
             return
 
+        # Shared-credit updates require all attempts and all agents to be valid.
+        if getattr(env.algorithm, 'requires_complete_group', False) and (
+            num_errored or cancellation is not None or
+            len(group) != env.algorithm.team_attempts or
+            any(not episode.ok for episode in group)
+        ):
+            self.pending_episodes.extend(group, admitted=False)
+            self._record_zero_output(group, [], n_owed)
+            return
+
         survivors = [trace for _, trace in iter_trainable_traces(group)]
         if survivors:
             await env.algorithm.finalize_group(group)

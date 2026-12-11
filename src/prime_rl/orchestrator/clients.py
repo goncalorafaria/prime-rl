@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import os
 from collections.abc import Callable
+from itertools import cycle
 from pathlib import Path
 from typing import Literal
 
@@ -90,6 +91,15 @@ class InferenceClient:
             renderer_model_name=renderer_model_name,
         )
         self.eval_client = setup_client(client_config, client_type=eval_client_type)
+        self._episode_engines = None
+        if client_config.episode_dp_size is not None:
+            if not client_config.admin_base_url:
+                raise ValueError("episode_dp_size requires direct inference server URLs in admin_base_url")
+            self._episode_engines = cycle(
+                (url, rank)
+                for rank in range(client_config.episode_dp_size)
+                for url in client_config.admin_base_url
+            )
         self._scorer = PrefillScorer()
         # Managed routed deployments set admin_base_url so engine admin traffic
         # bypasses the client-facing router. External and frozen clients do not.
@@ -99,6 +109,14 @@ class InferenceClient:
             else None
         )
         self.model_name = model_name
+
+    def episode_client(self, kind: str):
+        client = self.eval_client if kind == "eval" else self.train_client
+        if self._episode_engines is None:
+            return client
+        url, rank = next(self._episode_engines)
+        headers = {**client.headers, "X-data-parallel-rank": str(rank)}
+        return client.model_copy(update={"base_url": url, "headers": headers})
 
     async def score(self, token_ids: list[int]) -> list[float]:
         """Prefill-score ``token_ids`` under this endpoint's model (one logprob

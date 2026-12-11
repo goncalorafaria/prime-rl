@@ -12,9 +12,10 @@ import orjson
 from prime_rl.configs.monitors import FileMonitorConfig
 from prime_rl.monitors.base import Kind, Monitor, Subset
 from prime_rl.monitors.file.traces import get_annotations_dir, get_index_path, get_trace_stream
-from prime_rl.monitors.file.traces.chunks import ChunkedJsonl
+from prime_rl.monitors.file.traces.chunks import ChunkedJsonl, CompressedEpisodeStream
 from prime_rl.monitors.file.traces.index import index_row
 from prime_rl.monitors.file.traces.live import get_live_dir, get_pending_dir
+from prime_rl.monitors.file.traces.text import text_delta, text_record
 from prime_rl.monitors.file.traces.update import update_index_row
 from prime_rl.utils.pathing import get_eval_plan_path, get_file_monitor_dir
 from prime_rl.utils.utils import sanitize
@@ -42,7 +43,7 @@ class FileMonitor(Monitor):
         self._live_cleared = False
         # Line-buffered append so a concurrently-running dashboard can tail the file.
         self.file = open(self.path, "a", buffering=1)  # noqa: SIM115
-        self._streams: dict[Path, tuple[ChunkedJsonl, BinaryIO]] = {}
+        self._streams: dict[Path, tuple[ChunkedJsonl | CompressedEpisodeStream, BinaryIO]] = {}
         self.logger.info(f"Logging metrics and episodes to the local filesystem ({output_dir})")
 
     async def log_metrics(self, metrics: dict[str, Any], step: int | None) -> None:
@@ -100,6 +101,8 @@ class FileMonitor(Monitor):
                     (pending_dir / f"{event['dispatched']}.json").unlink(missing_ok=True)
                     continue
                 delta = event["delta"]
+                if self.config.text_only_rollouts:
+                    delta = text_delta(delta)
                 path = live_dir / f"{delta['trace']}.jsonl"
                 if delta.get("discard"):
                     appends.pop(path, None)
@@ -117,11 +120,14 @@ class FileMonitor(Monitor):
 
         await asyncio.to_thread(write)
 
-    def _stream(self, directory: Path) -> tuple[ChunkedJsonl, BinaryIO]:
+    def _stream(self, directory: Path) -> tuple[ChunkedJsonl | CompressedEpisodeStream, BinaryIO]:
         """A stream and its index, opened on first use and kept open. Writers flush the
         stream before the index: a row a reader sees points at a record it can read."""
         if directory not in self._streams:
-            stream = ChunkedJsonl(directory, self.config.chunk_bytes, self.config.compress)
+            if self.config.text_only_rollouts and self.config.compress and directory == get_trace_stream(self.output_dir):
+                stream = CompressedEpisodeStream(directory)
+            else:
+                stream = ChunkedJsonl(directory, self.config.chunk_bytes, self.config.compress)
             self._streams[directory] = (stream, open(get_index_path(directory), "ab"))
         return self._streams[directory]
 
@@ -140,7 +146,8 @@ class FileMonitor(Monitor):
             # while it is already in hand, saves every reader from parsing a stream
             # that outgrows memory long before the run does.
             for episode in episodes:
-                record = episode.to_record(float_decimals=self.config.float_decimals)
+                record = (text_record(episode) if self.config.text_only_rollouts
+                          else episode.to_record(float_decimals=self.config.float_decimals))
                 chunk, offset = stream.append(orjson.dumps(record, default=str, option=OPTS))
                 self._logged += 1
                 index.write(orjson.dumps(index_row(self._logged, record, chunk, offset), default=str, option=OPTS))
@@ -162,6 +169,10 @@ class FileMonitor(Monitor):
             # the scalars go to a sibling index so a reader can answer "which cohort,
             # what credit" without touching the token streams
             for update in updates:
+                if self.config.text_only_rollouts:
+                    if not update.get("info"):
+                        continue
+                    update = {**update, "branches": []}
                 chunk, offset = stream.append(orjson.dumps(update, option=OPTS))
                 index.write(orjson.dumps(update_index_row(update, chunk, offset), option=OPTS))
             stream.flush()

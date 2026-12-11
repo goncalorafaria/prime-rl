@@ -6,7 +6,7 @@
   burst-capped so a raised (or drained) cap never lands all its prefills at
   once.
 - Optional rate limiting via ``AsyncLimiter(tasks_per_minute, 60)``.
-- Every dispatched attempt reaches ``out_q`` exactly once: as the native
+- Every logical group member reaches ``out_q`` exactly once: as the native
   episode returned by the environment, as a ``DispatchFailure`` when no
   episode was produced, or under the group's ``GroupCancellation`` when the
   orchestrator abandons it.
@@ -26,6 +26,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 import traceback
 import uuid
@@ -62,6 +63,32 @@ from prime_rl.utils.logger import get_logger
 LIVE_INTERVAL_S = 0.5
 LIVE_EVENT_CAP = 20_000
 """Buffered live events (deltas and bookkeeping) before the oldest deltas are dropped."""
+
+
+def _podman_retry_reason(episode: vf.WireEpisode) -> str | None:
+    """Only replace failed teams whose reported errors all describe a gateway outage."""
+    if episode.ok:
+        return None
+    errors = list(episode.errors)
+    for trace in episode.traces:
+        errors.extend(trace.errors)
+    reason = None
+    for error in errors:
+        message = error.message
+        if error.type != "EnvError" or not message.startswith((
+            "TMaxEnv.run(): PodmanStreamError: Podman streaming request failed (HTTP 50",
+            "TMaxEnv.run(): RuntimeError: Podman execution failed with HTTP 50",
+            "TMaxEnv.run(): RuntimeError: Podman execution failed after ",
+        )):
+            return None
+        code = re.search(r"""['"]code['"]:\s*['"](affinity_upstream_disconnected|affinity_upstream_timeout|affinity_owner_unavailable)['"]""", message)
+        if code:
+            reason = code[1]
+        elif message.endswith("/affinity/handshake: Server disconnected"):
+            reason = "handshake_disconnected"
+        else:
+            return None
+    return reason
 
 
 class DispatcherMode(Enum):
@@ -550,7 +577,6 @@ class Dispatcher:
         else:
             clients, model_name, live_sourced = self._train_generation_for(group.env_name)
 
-        client = clients.eval_client if group.kind == "eval" else clients.train_client
 
         env_collection = self.train_envs if group.kind == "train" else self.eval_envs
         if env_collection is None:
@@ -567,6 +593,7 @@ class Dispatcher:
         group.episodes_to_schedule -= 1
         await self.acquire()
         self.admissions_in_window += 1
+        client = clients.episode_client(group.kind)
         meta = InflightEpisode(
             kind=group.kind,
             env_name=group.env_name,
@@ -576,7 +603,14 @@ class Dispatcher:
             step=group.step,
             client_config=client,
             started_at=time.monotonic(),
+            replaces_dispatch=group.replacements.popleft() if group.replacements else None,
         )
+
+        if meta.replaces_dispatch:
+            get_logger().info(
+                f"Starting replacement team dispatch={meta.dispatch_id} original={meta.replaces_dispatch} "
+                f"group={group_id} task={group.task.key}"
+            )
 
         session_ids: set[str] = set()
 
@@ -665,6 +699,25 @@ class Dispatcher:
             )
             return
 
+        if (
+            group is not None
+            and meta.kind == "train"
+            and self.train_envs is not None
+            and group.replacements_reserved < self.train_envs.get(meta.env_name).config.podman_team_retries_per_group
+            and meta.replaces_dispatch is None
+            and (reason := _podman_retry_reason(episode))
+        ):
+            _validate_episode_task(episode, meta.task)
+            group.replacements_reserved += 1
+            group.replacements.append(meta.dispatch_id)
+            group.episodes_to_schedule += 1
+            self.metrics.record_error(kind=meta.kind, env_name=meta.env_name)
+            get_logger().warning(
+                f"Queued fresh team original={meta.dispatch_id} episode={episode.id} "
+                f"group={meta.group_id} task={meta.task.key} reason={reason}"
+            )
+            return
+
         if not episode.traces and episode.ok:
             episode.ok = False
             episode.errors.append(vf.Error(type="EmptyEpisode", message="Episode returned with no traces"))
@@ -689,6 +742,11 @@ class Dispatcher:
         if self.on_episode_complete is not None and meta.started_at > 0:
             self.on_episode_complete(
                 meta.env_name, meta.kind, episode.num_total_tokens, time.monotonic() - meta.started_at
+            )
+        if meta.replaces_dispatch:
+            get_logger().info(
+                f"Replacement team finished original={meta.replaces_dispatch} "
+                f"episode={episode.id} ok={episode.ok}"
             )
         await self.emit_episode(meta, group, episode)
 

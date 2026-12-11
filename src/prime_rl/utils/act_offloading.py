@@ -4,6 +4,7 @@ from contextlib import nullcontext
 
 import psutil
 import torch
+from prime_rl.offload_layout import restore_offloaded_tensor
 from torch.autograd.graph import saved_tensors_hooks
 
 from prime_rl.configs.trainer import ActivationOffloadingConfig
@@ -65,6 +66,7 @@ class OffloadActivations(saved_tensors_hooks):
 
         self.min_tensor_size_bytes = min_offload_size  # we don't want to bother with small tensors
         self.tracker = {}  # tensor_id => (new_tensor, if_modified)  ---> track what saved/offloaded tensors are where
+        self._offloaded_strides = {}
         self.tensor_id: int = 0
         self.is_first_forward_call = True
         self.is_first_backward_call = True
@@ -157,6 +159,7 @@ class OffloadActivations(saved_tensors_hooks):
                     except NotImplementedError as e:
                         raise e
                     cpu_tensor.copy_(activation, non_blocking=True)
+                    self._offloaded_strides[tensor_id] = tuple(activation.stride())
                     self.tracker[tensor_id] = (
                         cpu_tensor,
                         True,
@@ -191,7 +194,10 @@ class OffloadActivations(saved_tensors_hooks):
 
             maybe_gpu_tensor, modified = self.tracker[unpack_tensor_id]
             if modified:
-                gpu_tensor = maybe_gpu_tensor.to(torch.accelerator.current_accelerator(), non_blocking=True)
+                gpu_tensor = restore_offloaded_tensor(
+                    maybe_gpu_tensor, self._offloaded_strides.pop(unpack_tensor_id),
+                    torch.accelerator.current_accelerator(),
+                )
                 maybe_gpu_tensor = gpu_tensor
 
             # clear tensor from tracking
@@ -309,7 +315,10 @@ class OffloadActivations(saved_tensors_hooks):
             return maybe_gpu_tensor
 
         unpack_tensor = unpack_tensor_with_streams if self.use_streams else unpack_tensor_single_stream
-        super().__init__(pack_tensor, unpack_tensor)
+        # Transfer hooks manage Python state and CUDA stream lifetimes.
+        # Do not trace these hooks into separate Inductor graphs (stream1 NameError).
+        # Decoder layers remain compiled with Inductor.
+        super().__init__(torch.compiler.disable(pack_tensor), torch.compiler.disable(unpack_tensor))
 
 
 def maybe_activation_offloading(config: ActivationOffloadingConfig | None) -> OffloadActivations | nullcontext:

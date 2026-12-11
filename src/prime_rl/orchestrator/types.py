@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid
+from collections import deque
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeAlias
 
@@ -112,6 +113,8 @@ class InflightEpisode:
     """The episode's in-flight traces by id, as far as the env server's stream has
     told: which phase each is in and how many turns it has committed."""
 
+    replaces_dispatch: str | None = None
+
 
 @dataclass
 class GroupState:
@@ -127,6 +130,8 @@ class GroupState:
     emitted: int = 0
     policy_version_at_start: int = 0
     group_id: uuid.UUID | None = None
+    replacements_reserved: int = 0
+    replacements: deque[str] = field(default_factory=deque)
 
 
 @dataclass

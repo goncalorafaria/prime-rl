@@ -275,6 +275,9 @@ class CurriculumConfig(BaseConfig):
 
 
 class TrainSourceConfig(EnvConfig):
+    podman_team_retries_per_group: int = Field(0, ge=0, le=2, strict=True)
+    """Maximum fresh-team replacements for Podman connectivity failures in one training group."""
+
     sampling: TrainSamplingConfig = TrainSamplingConfig()
     """Per-env sampling overrides. Unset fields inherit from the group-level train sampling config."""
 
@@ -609,8 +612,8 @@ class OrchestratorConfig(BaseConfig):
     max_steps: int | None = None
     """Maximum training steps. If None, runs indefinitely."""
 
-    dispatch_lead_steps: int = Field(1, ge=0)
-    """Maximum batch-dispatch lead over the policy version applied by inference."""
+    max_dispatch_lead: int = Field(1, ge=0)
+    """Maximum shipped-batch lead over the applied inference policy before dispatch pauses."""
 
     max_off_policy_steps: int = Field(8, ge=0)
     """Maximum staleness of a trained rollout: the version a batch trains on (v{step-1}) minus the oldest version that generated the rollout (a rollout can span several weight updates), queue time included. Episodes past the bound are dropped, in-flight and queued; a group shares one dispatch version, so its episodes age out together. Higher values yield better throughput at the cost of off-policy noise."""

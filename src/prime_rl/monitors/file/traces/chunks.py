@@ -113,3 +113,28 @@ class ChunkedJsonl:
         thread = threading.Thread(target=seal, args=(chunk_path(self.directory, number),))
         thread.start()
         self._sealing.append(thread)
+
+
+class CompressedEpisodeStream:
+    """Publish one seekable zstd file per episode before its index entry is visible."""
+
+    def __init__(self, directory: Path) -> None:
+        directory.mkdir(parents=True, exist_ok=True)
+        self.directory = directory
+        self.number = max(chunk_numbers(directory), default=-1) + 1
+
+    def append(self, line: bytes) -> tuple[int, int]:
+        number = self.number
+        path = chunk_path(self.directory, number).with_suffix(".jsonl.zst")
+        partial = path.with_suffix(".partial")
+        with pyzstd.SeekableZstdFile(partial, "wb", level_or_option=1, max_frame_content_size=FRAME_BYTES) as dst:
+            dst.write(line)
+        partial.replace(path)
+        self.number += 1
+        return number, 0
+
+    def flush(self) -> None:
+        pass  # append publishes a complete file
+
+    def close(self) -> None:
+        pass  # no file is held open between appends

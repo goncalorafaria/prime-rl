@@ -119,3 +119,22 @@ def setup_scheduler(
             )
         case _:
             raise ValueError(f"Invalid scheduler type: {scheduler_config.type}")
+
+
+def apply_step_learning_rate(optimizer, scheduler, step: int, schedule: dict[int, float]):
+    """Apply an absolute step schedule, including when resuming beyond a boundary."""
+    if not schedule:
+        return
+    if not isinstance(scheduler, ConstantLR):
+        raise ValueError("Explicit step learning rates require a constant scheduler")
+    if any(k < 0 or not (0 < v < float('inf')) for k, v in schedule.items()):
+        raise ValueError("Learning-rate steps must be nonnegative and rates finite/positive")
+    eligible = [k for k in schedule if k <= step]
+    if not eligible:
+        return
+    lr = schedule[max(eligible)]
+    for group in optimizer.param_groups:
+        group['lr'] = lr
+        group['initial_lr'] = lr
+    scheduler.base_lrs = [lr] * len(optimizer.param_groups)
+    scheduler._last_lr = [lr] * len(optimizer.param_groups)

@@ -30,7 +30,7 @@ def stamp_arrival(episodes: list[vf.Episode], kind: Kind, step: int) -> None:
             trace.info["arrival"] = {"step": step, "time": now}
 
 
-def stamp_batch(episodes: list[vf.Episode], step: int) -> list[dict[str, Any]]:
+def stamp_batch(episodes: list[vf.Episode], step: int, *, token_streams: bool = True) -> list[dict[str, Any]]:
     """The updates a batched cohort adds over its arrival records: membership, the step
     it ties to, the scalar advantage, and the per-token advantage streams."""
     now = time.time()
@@ -44,6 +44,6 @@ def stamp_batch(episodes: list[vf.Episode], step: int) -> list[dict[str, Any]]:
                 branch.index: {"advantages": advantages}
                 for branch in trace.branches
                 if branch.trainable and (advantages := branch.advantages) is not None
-            }
+            } if token_streams else {}
             updates.append(make_update(trace.id, info=info, branches=branches))
     return updates

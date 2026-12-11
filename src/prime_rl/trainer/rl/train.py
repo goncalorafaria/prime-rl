@@ -15,7 +15,7 @@ import torch.distributed as dist
 from torch.profiler import profile, ProfilerActivity, record_function
 from prime_rl.trainer.ckpt import Progress, setup_ckpt_manager
 from prime_rl.trainer.optim import setup_optimizer
-from prime_rl.trainer.scheduler import setup_scheduler
+from prime_rl.trainer.scheduler import setup_scheduler, apply_step_learning_rate
 from prime_rl.configs.trainer import TrainerConfig, uses_score_centering
 from prime_rl.trainer.rl.score_centering import masked_score_correction
 from prime_rl.trainer.rl.data import DataLoader, FakeDataLoader
@@ -234,9 +234,11 @@ def train(config: TrainerConfig):
         )
     logger.debug(f"Initialized data loader in {format_time(time.perf_counter() - t0)}")
 
-    annotation_writer = AnnotationWriter(
-        parallel_dims, world, config.monitors.file.float_decimals if config.monitors.file else None
-    )
+    annotation_writer = None
+    if not (config.monitors.file and config.monitors.file.text_only_rollouts):
+        annotation_writer = AnnotationWriter(
+            parallel_dims, world, config.monitors.file.float_decimals if config.monitors.file else None
+        )
 
     gc_handler = GarbageCollection(config.gc.interval) if config.gc else None
 
@@ -249,6 +251,7 @@ def train(config: TrainerConfig):
     start_step = progress.step
     max_peak_memory = 0.0
     while True:
+        apply_step_learning_rate(optimizer, scheduler, progress.step, config.step_learning_rates)
         # Reset peak memory stats
         torch.cuda.reset_peak_memory_stats()
         if gc_handler is not None:
@@ -388,6 +391,9 @@ def train(config: TrainerConfig):
             if uses_score_centering(config.loss) and bool(active_rl.any()):
                 if micro_batch.get("sampler_head_ids") is None:
                     raise ValueError("score_centering requires recorded sampler probabilities")
+                expected_mode = config.loss.score_centering_estimator.encode()
+                if micro_batch.get("sampler_head_mode", b"topk") != expected_mode:
+                    raise ValueError("Trainer estimator does not match recorded sampler mode")
                 head_ids = shift_tensor_left(micro_batch["sampler_head_ids"].to("cuda"), pad_value=-1)
                 head_logprobs = shift_tensor_left(micro_batch["sampler_head_logprobs"].to("cuda"))
                 active_rl = shift_tensor_left(active_rl)
@@ -579,7 +585,8 @@ def train(config: TrainerConfig):
                 for env_name, indices in mismatch_env_to_indices.items():
                     tensors[f"mismatch_kl/{env_name}"].append(mismatch_kl[indices])
 
-            annotation_writer.export(micro_batch, out)
+            if annotation_writer is not None:
+                annotation_writer.export(micro_batch, out)
 
             if is_tt_moe_model(model):
                 load_balance_stats = get_load_balance_stats(model)
@@ -601,7 +608,8 @@ def train(config: TrainerConfig):
                 micro_step_message += f" | Routing Conf. {tensors['routing_confidence'][-1].mean().item():.4f}"
             logger.debug(micro_step_message)
 
-        annotation_writer.flush()
+        if annotation_writer is not None:
+            annotation_writer.flush()
 
         # compute_loss already divided by the global token count. Undo FSDP's per-rank averaging
         # across dp_cp so the final gradient is the true per-token mean over the global batch.

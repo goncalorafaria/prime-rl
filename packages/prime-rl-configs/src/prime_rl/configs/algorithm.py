@@ -391,8 +391,17 @@ class DebugAlgoConfig(BaseAlgoConfig):
         return self
 
 
+class TeamPrimeGRPOAlgoConfig(BaseAlgoConfig):
+    type: Literal["team_prime_grpo"] = "team_prime_grpo"
+    team_attempts: int = Field(ge=2)
+    per_agent_rewards: bool = False
+    batch_unit: Literal["trace", "team"] = "trace"
+    action_loss_type: ClassVar[ActionLossType] = "rl"
+
+
 AlgoConfig: TypeAlias = Annotated[
     GRPOAlgoConfig
+    | TeamPrimeGRPOAlgoConfig
     | EchoAlgoConfig
     | MaxRLAlgoConfig
     | RAEAlgoConfig

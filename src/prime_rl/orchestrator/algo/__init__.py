@@ -40,6 +40,7 @@ if TYPE_CHECKING:
 
 # Runtime dispatch is keyed on ``algo.type`` — it names the algorithm, and
 # each config class's defaults are its vetted parameterization.
+
 ALGORITHM_CLASSES: dict[str, type[Algorithm]] = {
     "grpo": GRPOAlgorithm,
     "echo": EchoAlgorithm,
@@ -54,7 +55,11 @@ ALGORITHM_CLASSES: dict[str, type[Algorithm]] = {
 
 
 def build_algorithm(config: AlgoConfig, clients: InferenceClient) -> Algorithm:
-    cls = ALGORITHM_CLASSES[config.type]
+    if config.type == "team_prime_grpo":
+        from prime_rl.orchestrator.algo.team_grpo import NativeTeamPrimeGRPOAlgorithm
+        cls = NativeTeamPrimeGRPOAlgorithm
+    else:
+        cls = ALGORITHM_CLASSES[config.type]
     assert cls.action_loss_type == config.action_loss_type  # config and runtime declare in two places
     # The Algorithm is the runtime of the algorithm config's training signal
     # (its sibling GenerationSource interprets the sampling half). Every algorithm is

@@ -580,6 +580,7 @@ class BaseRLLossConfig(BaseConfig):
 
 
 class IPOLossConfig(BaseRLLossConfig):
+    score_centering_estimator: Literal["topk", "mc32"] = "topk"
     score_centering: bool = False
     """Subtract the detached sampler expectation of the masked importance-weighted score."""
 
@@ -595,6 +596,7 @@ class IPOLossConfig(BaseRLLossConfig):
 
 
 class IcePopLossConfig(BaseRLLossConfig):
+    score_centering_estimator: Literal["topk", "mc32"] = "topk"
     score_centering: bool = False
     """Subtract the detached sampler expectation of the masked importance-weighted score."""
 
@@ -742,6 +744,9 @@ class TrainerConfig(BaseConfig):
 
     dist_timeout_seconds: int = 3600
     """Timeout in seconds for torch distributed ops."""
+
+    step_learning_rates: dict[int, float] = Field(default_factory=dict)
+    """Explicit constant LR by first optimizer-step index; applied after checkpoint restore."""
 
     score_centering_token_chunk_size: int | None = Field(default=None, gt=0)
     """Checkpoint score-centered LM-head projection in token chunks for custom Qwen3/Qwen3.5 and compatible wrapped models."""

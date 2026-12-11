@@ -93,6 +93,7 @@ SHUTDOWN_TIMEOUT_S = 300
 # dispatcher is paused via ``update_dispatch_gate`` once this is exceeded;
 # resumed when the watcher advances ``policy.version``.
 
+
 # Default wait for the trainer's startup weight broadcast when no ckpt block
 # configures ``wait_for_weights_timeout`` (e.g. a from-scratch run). The
 # broadcast is always coming, so wait rather than fail immediately.
@@ -603,13 +604,13 @@ class Orchestrator:
                 f"({n_trainable / effective.num_traces:.1%}) — consider reviewing task difficulty"
             )
 
-        # Ship batches only within the configured lead over applied inference weights.
+        # Ship batch ``step`` only once inference has applied v{step-1-max_dispatch_lead}.
         # Without this, fast envs fill batches from buffered rollouts and the
         # orchestrator races arbitrarily far ahead of the trainer. Always
         # satisfiable: the trainer broadcasts every version, and
         # ``wait_for_final_broadcast`` keeps the watcher alive through the last
         # rendezvous after the pipeline drains.
-        required_version = step - 1 - self.config.dispatch_lead_steps
+        required_version = step - 1 - self.config.max_dispatch_lead
         if self.policy.version < required_version:
             get_logger().info(
                 f"Holding batch {step} until inference applies policy v{required_version} "
@@ -627,7 +628,7 @@ class Orchestrator:
         # records against each trace's arrival record - membership, advantages, the step
         # it shipped at - never a second episode copy.
         await monitors.log(effective.vf_episodes, step, "train", "effective")
-        await monitors.log_annotations(stamp_batch(effective.vf_episodes, step))
+        await monitors.log_annotations(stamp_batch(effective.vf_episodes, step, token_streams=not (self.config.monitors.file and self.config.monitors.file.text_only_rollouts)))
 
         pack_start_time = time.perf_counter()
         micro_batch_grid = await asyncio.to_thread(self.packer.pack, batch.samples)
@@ -918,7 +919,7 @@ class Orchestrator:
         # ``env_name``); the full returned cohort already streamed into ``all`` on arrival.
         if batch.episodes.effective:
             await monitors.log(batch.episodes.effective.vf_episodes, batch.step, "eval", "effective")
-            await monitors.log_annotations(stamp_batch(batch.episodes.effective.vf_episodes, batch.step))
+            await monitors.log_annotations(stamp_batch(batch.episodes.effective.vf_episodes, batch.step, token_streams=not (self.config.monitors.file and self.config.monitors.file.text_only_rollouts)))
         policy_spans = [eval_work(episode).policy for episode in batch.episodes]
         if any(span is None for span in policy_spans):
             raise ValueError(f"Eval {batch.env_name} step {batch.step} is missing policy provenance")
@@ -982,10 +983,10 @@ class Orchestrator:
         lead = (self.progress.step - 1) - self.policy.version
         gate = self.dispatcher.dispatch_allowed
         was_set = gate.is_set()
-        if lead > self.config.dispatch_lead_steps:
+        if lead > self.config.max_dispatch_lead:
             if was_set:
                 get_logger().info(
-                    f"Pausing dispatcher until inference applies policy v{self.progress.step - 1 - self.config.dispatch_lead_steps} "
+                    f"Pausing dispatcher until inference applies policy v{self.progress.step - 1 - self.config.max_dispatch_lead} "
                     f"(currently v{self.policy.version})"
                 )
                 self.gate_closed_at = time.perf_counter()
